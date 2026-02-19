@@ -12,17 +12,44 @@ from core.model_persistence import ensure_qwen_loaded, mark_qwen_used
 from core.settings_store import settings as app_settings
 from core.function_executor import executor as function_executor
 
-def _ollama_api_base(url: str) -> str:
-    """Normalise Ollama URL to API base (…/api). Accepts …/api or …/api/chat."""
-    u = (url or "").strip().rstrip("/")
-    # If the user pasted a full endpoint, strip it back to the host/base
-    if u.endswith("/api/chat"):
-        u = u[:-len("/api/chat")]
-    elif u.endswith("/chat"):
-        u = u[:-len("/chat")]
-    if u.endswith("/api"):
-        return u
-    return u + "/api"
+from core.ollama_url import ollama_api_base
+
+def _available_ollama_models(api_base: str) -> set[str]:
+    """Return the set of locally available Ollama model names (e.g. 'qwen3:1.7b')."""
+    try:
+        r = http_session.get(f"{api_base}/tags", timeout=5)
+        if r.status_code != 200:
+            return set()
+        data = r.json()
+        models = data.get("models", [])
+        return {m.get("name") for m in models if m.get("name")}
+    except Exception:
+        return set()
+
+def _select_chat_model(api_base: str, configured_model: str | None) -> str:
+    """Choose the model to send to Ollama, with safety fallbacks.
+
+    Priority:
+      1) ADA_FORCE_MODEL env var
+      2) configured_model (settings)
+      3) RESPONDER_MODEL (config)
+    If the chosen model isn't present in /api/tags, fall back to RESPONDER_MODEL,
+    otherwise to the first available model.
+    """
+    forced = os.getenv("ADA_FORCE_MODEL")
+    if forced:
+        return forced
+
+    model = configured_model or RESPONDER_MODEL
+    available = _available_ollama_models(api_base)
+
+    if available and model not in available:
+        if os.getenv("ADA_DEBUG") == "1":
+            print(f"[Ollama][WARN] configured model {model!r} not found. Available={sorted(available)!r}")
+        if RESPONDER_MODEL in available:
+            return RESPONDER_MODEL
+        return sorted(available)[0]
+    return model
 
 # Functions that are actions (not passthrough)
 ACTION_FUNCTIONS = {"control_light", "set_timer", "set_alarm", "create_calendar_event", "add_task", "web_search"}
@@ -195,11 +222,14 @@ class ChatWorker(QObject):
         self.ui_update.emit()
         self.status.emit("Generating response...")
         
-        model = app_settings.get("models.chat", RESPONDER_MODEL)
+        configured_model = app_settings.get("models.chat", RESPONDER_MODEL)
+        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
+        api_base = ollama_api_base(ollama_url)
+        model = _select_chat_model(api_base, configured_model)
+
         ensure_qwen_loaded()  # Use persistence manager
         mark_qwen_used()
         ensure_exclusive_qwen(model)
-        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
         
         payload = {
             "model": model,
@@ -212,14 +242,23 @@ class ChatWorker(QObject):
         sentence_buffer = SentenceBuffer()
         self.full_response = ""
         self.think_start.emit(enable_thinking)
-        api_base = _ollama_api_base(ollama_url)
-        url = f"{api_base}/chat"
+
         if os.getenv("ADA_DEBUG") == "1":
-            print(f"[Ollama][DEBUG] POST {url}")
-        with http_session.post(url, json=payload, stream=True, timeout=600) as r:
+            print(f"[Ollama][DEBUG] POST {api_base}/chat model={model!r}")
+
+        with http_session.post(f"{api_base}/chat", json=payload, stream=True) as r:
+            if os.getenv("ADA_DEBUG") == "1":
+                ct = r.headers.get("content-type")
+                print(f"[Ollama][DEBUG] status={r.status_code} content-type={ct}")
+                if r.status_code != 200:
+                    try:
+                        print(f"[Ollama][DEBUG] error_body={r.text[:500]!r}")
+                    except Exception:
+                        pass
+
             r.raise_for_status()
-            
-            for line in r.iter_lines():
+
+            for line in r.iter_lines(decode_unicode=True):
                 if self.stop_event.is_set():
                     break
                     
@@ -268,11 +307,14 @@ class ChatWorker(QObject):
         self.ui_update.emit()
         self.status.emit("Generating...")
         
-        model = app_settings.get("models.chat", RESPONDER_MODEL)
+        configured_model = app_settings.get("models.chat", RESPONDER_MODEL)
+        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
+        api_base = ollama_api_base(ollama_url)
+        model = _select_chat_model(api_base, configured_model)
+
         ensure_qwen_loaded()  # Use persistence manager
         mark_qwen_used()
         ensure_exclusive_qwen(model)
-        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
         
         payload = {
             "model": model,
@@ -285,14 +327,23 @@ class ChatWorker(QObject):
         sentence_buffer = SentenceBuffer()
         self.full_response = ""
         self.think_start.emit(enable_thinking)
-        api_base = _ollama_api_base(ollama_url)
-        url = f"{api_base}/chat"
+
         if os.getenv("ADA_DEBUG") == "1":
-            print(f"[Ollama][DEBUG] POST {url}")
-        with http_session.post(url, json=payload, stream=True, timeout=600) as r:
+            print(f"[Ollama][DEBUG] POST {api_base}/chat model={model!r}")
+
+        with http_session.post(f"{api_base}/chat", json=payload, stream=True) as r:
+            if os.getenv("ADA_DEBUG") == "1":
+                ct = r.headers.get("content-type")
+                print(f"[Ollama][DEBUG] status={r.status_code} content-type={ct}")
+                if r.status_code != 200:
+                    try:
+                        print(f"[Ollama][DEBUG] error_body={r.text[:500]!r}")
+                    except Exception:
+                        pass
+
             r.raise_for_status()
-            
-            for line in r.iter_lines():
+
+            for line in r.iter_lines(decode_unicode=True):
                 if self.stop_event.is_set():
                     break
                     
