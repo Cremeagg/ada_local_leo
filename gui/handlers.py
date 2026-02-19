@@ -1,6 +1,7 @@
 from PySide6.QtCore import QObject, Signal, QThread, QTimer
 import json
 import re
+import os
 
 from config import RESPONDER_MODEL, OLLAMA_URL, MAX_HISTORY
 from core.llm import route_query, should_bypass_router, http_session
@@ -10,6 +11,18 @@ from core.model_manager import ensure_exclusive_qwen
 from core.model_persistence import ensure_qwen_loaded, mark_qwen_used
 from core.settings_store import settings as app_settings
 from core.function_executor import executor as function_executor
+
+def _ollama_api_base(url: str) -> str:
+    """Normalise Ollama URL to API base (…/api). Accepts …/api or …/api/chat."""
+    u = (url or "").strip().rstrip("/")
+    # If the user pasted a full endpoint, strip it back to the host/base
+    if u.endswith("/api/chat"):
+        u = u[:-len("/api/chat")]
+    elif u.endswith("/chat"):
+        u = u[:-len("/chat")]
+    if u.endswith("/api"):
+        return u
+    return u + "/api"
 
 # Functions that are actions (not passthrough)
 ACTION_FUNCTIONS = {"control_light", "set_timer", "set_alarm", "create_calendar_event", "add_task", "web_search"}
@@ -199,8 +212,11 @@ class ChatWorker(QObject):
         sentence_buffer = SentenceBuffer()
         self.full_response = ""
         self.think_start.emit(enable_thinking)
-        
-        with http_session.post(f"{ollama_url}/api/chat", json=payload, stream=True) as r:
+        api_base = _ollama_api_base(ollama_url)
+        url = f"{api_base}/chat"
+        if os.getenv("ADA_DEBUG") == "1":
+            print(f"[Ollama][DEBUG] POST {url}")
+        with http_session.post(url, json=payload, stream=True, timeout=600) as r:
             r.raise_for_status()
             
             for line in r.iter_lines():
@@ -269,8 +285,11 @@ class ChatWorker(QObject):
         sentence_buffer = SentenceBuffer()
         self.full_response = ""
         self.think_start.emit(enable_thinking)
-
-        with http_session.post(f"{ollama_url}/api/chat", json=payload, stream=True) as r:
+        api_base = _ollama_api_base(ollama_url)
+        url = f"{api_base}/chat"
+        if os.getenv("ADA_DEBUG") == "1":
+            print(f"[Ollama][DEBUG] POST {url}")
+        with http_session.post(url, json=payload, stream=True, timeout=600) as r:
             r.raise_for_status()
             
             for line in r.iter_lines():

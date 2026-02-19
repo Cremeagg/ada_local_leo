@@ -8,3 +8,27 @@ merged_model/
 __pycache__/
 chat_history.db
 realtimesst.log
+# Local runtime data
+.run/
+.venv/
+data/*.db
+
+# Local runtime data
+.run/
+.venv/
+data/*.db
+
+# Local runtime data
+.run/
+.venv/
+data/*.db
+
+# Local runtime data
+.run/
+.venv/
+data/*.db
+
+# Local runtime data
+.run/
+.venv/
+data/*.db
