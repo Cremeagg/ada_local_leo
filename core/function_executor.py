@@ -451,7 +451,7 @@ class FunctionExecutor:
             return {"success": False, "message": "No search query provided", "data": None}
         
         try:
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
             
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=5))

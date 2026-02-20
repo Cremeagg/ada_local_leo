@@ -1,7 +1,9 @@
 import json
 import requests
 import datetime
-from duckduckgo_search import DDGS
+import logging
+logging.getLogger("ddgs.engines.yahoo_news").setLevel(logging.ERROR)
+from ddgs import DDGS
 from config import OLLAMA_URL, RESPONDER_MODEL
 
 class NewsManager:
