@@ -32,3 +32,8 @@ data/*.db
 .run/
 .venv/
 data/*.db
+
+# Local runtime data
+.run/
+.venv/
+data/*.db
