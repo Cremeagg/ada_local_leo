@@ -45,6 +45,7 @@ def ollama_chat(
     return r.json()
 
 from config import (
+    MODEL_REGISTRY,
     RESPONDER_MODEL,
     OLLAMA_URL,
     LOCAL_ROUTER_PATH,
@@ -132,13 +133,22 @@ def preload_models():
         except Exception as e:
             print(f"{GRAY}[Router] Failed to load local model: {e}{RESET}")
 
-    def load_responder():
+def load_responder():
+    """
+    Preload all responder models listed in MODEL_REGISTRY so switching profiles later
+    doesn't incur a large initial delay. Only the "ollama" provider is handled here.
+    """
+    for profile, cfg in MODEL_REGISTRY.items():
+        if cfg.get("provider") != "ollama":
+            continue
+
+        model_name = cfg.get("model")
         try:
-            print(f"{GRAY}[System] Loading responder model ({RESPONDER_MODEL})...{RESET}")
+            print(f"{GRAY}[System] Loading responder model ({model_name}) for profile '{profile}'...{RESET}")
             r = http_session.post(
                 f"{OLLAMA_URL}/generate",
                 json={
-                    "model": RESPONDER_MODEL,
+                    "model": model_name,
                     "prompt": "hi",
                     "stream": False,
                     "keep_alive": "30m",
@@ -147,11 +157,11 @@ def preload_models():
                 timeout=120,
             )
             if r.status_code == 200:
-                print(f"{GRAY}[System] Responder model loaded successfully.{RESET}")
+                print(f"{GRAY}[System] Responder model '{model_name}' loaded successfully.{RESET}")
             else:
-                print(f"{GRAY}[System] Responder model load returned status {r.status_code}{RESET}")
+                print(f"{GRAY}[System] Responder model '{model_name}' load returned status {r.status_code}{RESET}")
         except Exception as e:
-            print(f"{GRAY}[System] Failed to preload responder: {e}{RESET}")
+            print(f"{GRAY}[System] Failed to preload responder '{model_name}': {e}{RESET}")
 
     def load_voice():
         print(f"{GRAY}[System] Loading voice model...{RESET}")

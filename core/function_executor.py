@@ -110,6 +110,8 @@ class FunctionExecutor:
                 return self._add_task(params)
             elif func_name == "web_search":
                 return self._web_search(params)
+            elif func_name == "rag_search":
+                return self._rag_search(params)
             elif func_name == "get_system_info":
                 return self._get_system_info()
             else:
@@ -477,7 +479,46 @@ class FunctionExecutor:
         except Exception as e:
             return {"success": False, "message": f"Search failed: {e}", "data": None}
     
-    # === System Info ===
+    
+    def _rag_search(self, params: Dict) -> Dict:
+        """Search local RAG database for relevant excerpts."""
+        query = (params.get("query") or "").strip()
+        if not query:
+            return {"success": False, "message": "No query provided", "data": None}
+
+        try:
+            top_k = int(params.get("top_k", 5))
+        except Exception:
+            top_k = 5
+
+        source_filter = params.get("source_filter") or None
+
+        # Lazy imports to avoid heavy imports / circular deps
+        from core.settings_store import settings as app_settings
+        from config import OLLAMA_URL
+        from core.rag import rag_search as rag_search_impl
+
+        db_path = app_settings.get("rag.db_path", "data/rag.db")
+        embed_model = app_settings.get("rag.embed_model", "qwen3-embedding")
+        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
+
+        hits = rag_search_impl(
+            query,
+            db_path=db_path,
+            embed_model=embed_model,
+            ollama_url=ollama_url,
+            top_k=top_k,
+            source_filter=source_filter,
+        )
+
+        return {
+            "success": True,
+            "message": f"Retrieved {len(hits)} chunk(s) from local knowledge base",
+            "data": {"query": query, "chunks": hits},
+        }
+
+
+# === System Info ===
     
     def _get_system_info(self) -> Dict:
         """Aggregate all system information."""

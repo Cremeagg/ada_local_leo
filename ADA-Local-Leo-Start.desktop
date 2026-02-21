@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ADA Local Leo (Start)
+Comment=Start the ADA Local Leo GUI from the repo
+Exec=bash -lc 'cd "$HOME/dev/ada_local" && ./quick_start.sh gui'
+Terminal=true
+Icon=applications-development
+Categories=Utility;Development;
+StartupNotify=true

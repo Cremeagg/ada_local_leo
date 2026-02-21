@@ -10,11 +10,13 @@ from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QObject, Signal
 
+from core.ollama_url import ollama_api_base
+
 
 # Default settings - used when no settings file exists
 DEFAULT_SETTINGS = {
     "theme": "Dark",
-    "ollama_url": "http://localhost:11434",
+    "ollama_url": "http://localhost:11434/api",
     "models": {
         "chat": "qwen3:1.7b",
         "web_agent": "qwen3-vl:4b",
@@ -65,6 +67,17 @@ class SettingsStore(QObject):
                         loaded = json.load(f)
                     # Merge with defaults to handle new settings in updates
                     self._settings = self._deep_merge(DEFAULT_SETTINGS.copy(), loaded)
+
+                    # Normalise Ollama URL to the recommended /api base to avoid endpoint 404s.
+                    # (e.g. 'http://localhost:11434' -> 'http://localhost:11434/api')
+                    try:
+                        current = self._settings.get('ollama_url')
+                        normalised = ollama_api_base(current) if current else None
+                        if normalised and current != normalised:
+                            self._settings['ollama_url'] = normalised
+                            self._save()
+                    except Exception:
+                        pass
                 except (json.JSONDecodeError, IOError) as e:
                     print(f"[Settings] Error loading settings: {e}. Using defaults.")
                     self._settings = DEFAULT_SETTINGS.copy()
@@ -73,6 +86,8 @@ class SettingsStore(QObject):
                 self._save()  # Create the file with defaults
     
     def _save(self):
+        """Public alias for _save() (backwards compatible)."""
+        return self._save()
         """Persist settings to disk."""
         with self._lock:
             try:

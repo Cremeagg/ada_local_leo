@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ADA Local Leo (Debug Terminal)
+Comment=Start ADA in troubleshooting mode and show live logs
+Exec=bash -lc 'cd "$HOME/dev/ada_local" && ./quick_start_debug.sh gui'
+Terminal=true
+Icon=utilities-terminal
+Categories=Utility;Development;
+StartupNotify=true

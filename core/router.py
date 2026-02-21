@@ -1,6 +1,6 @@
 """
 FunctionGemma Router - Routes user prompts to appropriate functions.
-Supports 9 functions: 6 actions, 1 context, 2 passthrough.
+Supports 10 functions: 7 actions, 1 context, 2 passthrough.
 """
 
 import os
@@ -28,7 +28,7 @@ from config import LOCAL_ROUTER_PATH, HF_ROUTER_REPO
 DEBUG_ROUTER = False
 
 
-# --- Tool Definitions (all 9 functions) ---
+# --- Tool Definitions (all 10 functions) ---
 
 def control_light(action: str, device_name: str = None, brightness: int = None, color: str = None) -> str:
     """
@@ -103,6 +103,22 @@ def web_search(query: str) -> str:
     """
     return "result"
 
+
+def rag_search(query: str, top_k: int = 5, source_filter: str = None) -> str:
+    """
+    Search the local knowledge base (indexed documents/notes) and return relevant excerpts.
+
+    Use this when the user asks about their own files, notes, documents, or anything you have indexed locally.
+    Prefer this over web_search when the answer is likely in local material.
+
+    Args:
+        query: Search query string
+        top_k: Number of chunks to return (default 5)
+        source_filter: Optional substring to restrict sources (e.g. filename)
+    """
+    return "result"
+
+
 def get_system_info() -> str:
     """
     Get comprehensive current system state snapshot.
@@ -153,6 +169,7 @@ TOOLS = [
     get_json_schema(create_calendar_event),
     get_json_schema(add_task),
     get_json_schema(web_search),
+    get_json_schema(rag_search),
     get_json_schema(get_system_info),
     get_json_schema(thinking),
     get_json_schema(nonthinking),
@@ -163,7 +180,7 @@ SYSTEM_MSG = "You are a model that can do function calling with the following fu
 # All valid function names
 VALID_FUNCTIONS = {
     "control_light", "set_timer", "set_alarm", "create_calendar_event",
-    "add_task", "web_search", "get_system_info", "thinking", "nonthinking"
+    "add_task", "web_search", "rag_search", "get_system_info", "thinking", "nonthinking"
 }
 
 
@@ -351,6 +368,9 @@ class FunctionGemmaRouter:
         elif func_name == "add_task":
             return {"text": user_prompt}
         elif func_name == "web_search":
+            return {"query": user_prompt}
+        
+        elif func_name == "rag_search":
             return {"query": user_prompt}
         
         return {}

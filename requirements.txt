@@ -71,5 +71,5 @@ huggingface-hub>=0.36.0        # Download models from Hugging Face
 # -----------------------------------------------------
 # Development (Optional)
 # -----------------------------------------------------
-# pytest>=7.0.0                 # Testing framework
+pytest>=7.0.0                 # Testing framework
 # black>=23.0.0                 # Code formatting

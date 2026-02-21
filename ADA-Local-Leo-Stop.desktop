@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ADA Local Leo (Stop)
+Comment=Stop ADA Local Leo processes started via quick_start.sh
+Exec=bash -lc 'cd "$HOME/dev/ada_local" && ./quick_stop.sh'
+Terminal=true
+Icon=process-stop
+Categories=Utility;Development;
+StartupNotify=false
