@@ -21,6 +21,9 @@ import asyncio
 # --- Components ---
 
 from core.weather import weather_manager
+import os
+ADA_DEBUG = os.getenv('ADA_DEBUG','0')=='1'
+
 
 class GreetingsHeader(QWidget):
     """
@@ -96,7 +99,7 @@ class GreetingsHeader(QWidget):
         self.w_icon_label.setStyleSheet("font-size: 24px; background: transparent;")
         self.w_icon_label.setAlignment(Qt.AlignCenter)
         
-        self.temp_label = QLabel("--°F")
+        self.temp_label = QLabel("--°")
         self.temp_label.setStyleSheet("color: #e8eaed; font-size: 18px; font-weight: bold;")
         
         self.cond_label = QLabel("Loading...")
@@ -156,9 +159,12 @@ class GreetingsHeader(QWidget):
             return
             
         temp = data['temp']
+        if ADA_DEBUG:
+            print(f"[Dashboard][DEBUG] weather data={data}")
+
         code = data['code']
         
-        self.temp_label.setText(f"{int(temp)}°F")
+        self.temp_label.setText(f"{int(temp)}{data.get('unit_symbol', '°')}")
         
         # Mapping Code to Emoji/Text
         # 0: Clear (☀️), 1-3: Cloud (☁️), 45+: Cloud/Fog, 51+: Rain (🌧️), 71+: Snow (❄️), 95+: Storm (⚡)

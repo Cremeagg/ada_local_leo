@@ -1,0 +1,10 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Name=ADA Local Leo (Debug: GUI + API)
+Comment=Start ADA GUI + API and show live logs in terminal
+Exec=bash -lc 'cd "$HOME/dev/ada_local" && ./quick_start_debug.sh both'
+Terminal=true
+Icon=utilities-terminal
+Categories=Utility;Development;
+StartupNotify=true

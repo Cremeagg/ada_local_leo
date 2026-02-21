@@ -3,8 +3,31 @@ Centralized configuration for Pocket AI.
 """
 
 # --- Model Configuration ---
-RESPONDER_MODEL = "qwen3:1.7b"
+
+# Registry of model "profiles" (logical roles) -> provider + model identifier.
+# Only "ollama" is used right now, but this format makes it easy to add other providers later.
+MODEL_REGISTRY = {
+    # Default conversational model.
+    "general": {"provider": "ollama", "model": "qwen3:14b-q4_K_M"},
+    # Coding specialist.
+    "coding": {"provider": "ollama", "model": "qwen3-coder:30b"},
+    # Reasoning specialist (verification/refinement).
+    "reasoning": {"provider": "ollama", "model": "deepseek-r1:14b"},
+}
+
+# Default profile used when no profile is specified in settings.
+DEFAULT_MODEL_PROFILE = "general"
+
+# Backwards compatibility: the rest of the codebase can keep referring to RESPONDER_MODEL.
+RESPONDER_MODEL = MODEL_REGISTRY[DEFAULT_MODEL_PROFILE]["model"]
+
+# Ollama server URL (recommended to include "/api"; callers can normalise if needed).
 OLLAMA_URL = "http://localhost:11434/api"
+
+# --- RAG Defaults ---
+RAG_DB_PATH = "data/rag.db"
+RAG_EMBED_MODEL = "qwen3-embedding"
+
 LOCAL_ROUTER_PATH = "./merged_model"
 HF_ROUTER_REPO = "nlouis/pocket-ai-router"  # Hugging Face repo for auto-download
 MAX_HISTORY = 20

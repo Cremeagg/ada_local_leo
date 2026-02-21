@@ -1,6 +1,7 @@
 from PySide6.QtCore import QObject, Signal, QThread, QTimer
 import json
 import re
+import os
 
 from config import RESPONDER_MODEL, OLLAMA_URL, MAX_HISTORY
 from core.llm import route_query, should_bypass_router, http_session
@@ -11,8 +12,49 @@ from core.model_persistence import ensure_qwen_loaded, mark_qwen_used
 from core.settings_store import settings as app_settings
 from core.function_executor import executor as function_executor
 
+from core.ollama_url import ollama_api_base
+
+from core.accuracy import should_verify, verify_prompt, refine_prompt, extract_json_object
+
+def _available_ollama_models(api_base: str) -> set[str]:
+    """Return the set of locally available Ollama model names (e.g. 'qwen3:1.7b')."""
+    try:
+        r = http_session.get(f"{api_base}/tags", timeout=5)
+        if r.status_code != 200:
+            return set()
+        data = r.json()
+        models = data.get("models", [])
+        return {m.get("name") for m in models if m.get("name")}
+    except Exception:
+        return set()
+
+def _select_chat_model(api_base: str, configured_model: str | None) -> str:
+    """Choose the model to send to Ollama, with safety fallbacks.
+
+    Priority:
+      1) ADA_FORCE_MODEL env var
+      2) configured_model (settings)
+      3) RESPONDER_MODEL (config)
+    If the chosen model isn't present in /api/tags, fall back to RESPONDER_MODEL,
+    otherwise to the first available model.
+    """
+    forced = os.getenv("ADA_FORCE_MODEL")
+    if forced:
+        return forced
+
+    model = configured_model or RESPONDER_MODEL
+    available = _available_ollama_models(api_base)
+
+    if available and model not in available:
+        if os.getenv("ADA_DEBUG") == "1":
+            print(f"[Ollama][WARN] configured model {model!r} not found. Available={sorted(available)!r}")
+        if RESPONDER_MODEL in available:
+            return RESPONDER_MODEL
+        return sorted(available)[0]
+    return model
+
 # Functions that are actions (not passthrough)
-ACTION_FUNCTIONS = {"control_light", "set_timer", "set_alarm", "create_calendar_event", "add_task", "web_search"}
+ACTION_FUNCTIONS = {"control_light", "set_timer", "set_alarm", "create_calendar_event", "add_task", "web_search", "rag_search"}
 
 
 # DEBUG: Set to True to test streaming without TTS blocking
@@ -49,6 +91,23 @@ class ChatWorker(QObject):
         self.stop_event = stop_event
         self.full_response = ""
         
+    def _ollama_chat_complete(self, api_base: str, model: str, messages: list, think: bool = False, timeout_s: float = 120.0) -> str:
+        """Non-streaming Ollama chat call. Returns assistant content."""
+        payload = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            "think": think,
+            "keep_alive": "10m",
+        }
+        if os.getenv("ADA_DEBUG") == "1":
+            print(f"[Ollama][DEBUG] POST {api_base}/chat stream=False model={model!r} think={think}")
+        r = http_session.post(f"{api_base}/chat", json=payload, timeout=timeout_s)
+        r.raise_for_status()
+        data = r.json()
+        msg = data.get("message") or {}
+        return msg.get("content") or ""
+
     def process(self):
         """Background processing method."""
         try:
@@ -149,8 +208,26 @@ class ChatWorker(QObject):
             # Action function result
             status = "succeeded" if result.get("success") else "failed"
             
+            # Special handling for rag_search to include retrieved chunks
+            if func_name == "rag_search" and result.get("success") and result.get("data"):
+                rag_data = result.get("data", {})
+                chunks = rag_data.get("chunks", []) or []
+
+                if chunks:
+                    context_msg = "LOCAL KNOWLEDGE BASE RESULTS (cite as [RAG:<id>]):\n\n"
+                    for c in chunks:
+                        cid = c.get("id")
+                        src = c.get("source", "")
+                        cidx = c.get("chunk_index", "")
+                        score = float(c.get("score", 0.0) or 0.0)
+                        text = c.get("text", "")
+                        context_msg += f"[RAG:{cid}] source={src} chunk={cidx} score={score:.3f}\n{text}\n\n"
+                    context_msg += "Use ONLY the above local excerpts for factual claims about the user's documents. Cite with [RAG:<id>]."
+                else:
+                    context_msg = f"ACTION RESULT: {func_name} {status}. {result.get('message', '')}"
+
             # Special handling for web_search to include full results
-            if func_name == "web_search" and result.get("success") and result.get("data"):
+            elif func_name == "web_search" and result.get("success") and result.get("data"):
                 search_data = result.get("data", {})
                 query = search_data.get("query", "")
                 results = search_data.get("results", [])
@@ -182,12 +259,83 @@ class ChatWorker(QObject):
         self.ui_update.emit()
         self.status.emit("Generating response...")
         
-        model = app_settings.get("models.chat", RESPONDER_MODEL)
+        configured_model = app_settings.get("models.chat", RESPONDER_MODEL)
+        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
+        api_base = ollama_api_base(ollama_url)
+        model = _select_chat_model(api_base, configured_model)
+
         ensure_qwen_loaded()  # Use persistence manager
         mark_qwen_used()
         ensure_exclusive_qwen(model)
-        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
-        
+
+        # Accuracy layer: for RAG/web retrieval, do a 2-pass draft → verify → refine (max 2 iterations).
+        # We keep other paths streaming as before.
+        if func_name in ("rag_search", "web_search") and result.get("success"):
+            used_rag = (func_name == "rag_search")
+            used_web = (func_name == "web_search")
+
+            self.think_start.emit(enable_thinking)
+            self.status.emit("Drafting answer...")
+
+            if self.stop_event.is_set():
+                self.think_end.emit()
+                return
+
+            draft = self._ollama_chat_complete(api_base, model, list(self.messages), think=enable_thinking)
+
+            final = draft
+            if should_verify(used_rag=used_rag, used_web=used_web, enable_thinking=enable_thinking):
+                # Use reasoning profile for verification when available; fall back safely if missing.
+                reasoning_cfg = MODEL_REGISTRY.get("reasoning", {}) if isinstance(MODEL_REGISTRY, dict) else {}
+                reasoning_model_name = reasoning_cfg.get("model") or model
+                verify_model = _select_chat_model(api_base, reasoning_model_name)
+
+                if not self.stop_event.is_set():
+                    self.status.emit("Verifying claims...")
+                    report_text = self._ollama_chat_complete(
+                        api_base,
+                        verify_model,
+                        [{"role": "user", "content": verify_prompt(context_msg, self.user_text, draft)}],
+                        think=True,
+                    )
+                    report = extract_json_object(report_text) or {
+                        "supported": False,
+                        "issues": ["Verifier did not return valid JSON."],
+                        "missing": [],
+                        "recommended_edits": [],
+                        "should_refine": True,
+                    }
+
+                    if bool(report.get("should_refine", True)) and not self.stop_event.is_set():
+                        self.status.emit("Refining answer...")
+                        refined = self._ollama_chat_complete(
+                            api_base,
+                            model,
+                            [{"role": "user", "content": refine_prompt(context_msg, self.user_text, draft, report)}],
+                            think=False,
+                        )
+                        if refined.strip():
+                            final = refined
+
+            # Emit as a single chunk (UI will render it; SentenceBuffer will split for TTS).
+            self.full_response = final
+            self.response_chunk.emit(final)
+
+            if self.is_tts_enabled and not DEBUG_SKIP_TTS and not self.stop_event.is_set():
+                sentence_buffer = SentenceBuffer()
+                sentences = sentence_buffer.add(final)
+                for s in sentences:
+                    tts.queue_sentence(s)
+                rem = sentence_buffer.flush()
+                if rem:
+                    tts.queue_sentence(rem)
+
+            self.think_end.emit()
+            self.messages.append({"role": "assistant", "content": self.full_response})
+            if self.current_session_id:
+                history_manager.add_message(self.current_session_id, "assistant", self.full_response)
+            return
+
         payload = {
             "model": model,
             "messages": self.messages,
@@ -199,11 +347,23 @@ class ChatWorker(QObject):
         sentence_buffer = SentenceBuffer()
         self.full_response = ""
         self.think_start.emit(enable_thinking)
-        
-        with http_session.post(f"{ollama_url}/api/chat", json=payload, stream=True) as r:
+
+        if os.getenv("ADA_DEBUG") == "1":
+            print(f"[Ollama][DEBUG] POST {api_base}/chat model={model!r}")
+
+        with http_session.post(f"{api_base}/chat", json=payload, stream=True) as r:
+            if os.getenv("ADA_DEBUG") == "1":
+                ct = r.headers.get("content-type")
+                print(f"[Ollama][DEBUG] status={r.status_code} content-type={ct}")
+                if r.status_code != 200:
+                    try:
+                        print(f"[Ollama][DEBUG] error_body={r.text[:500]!r}")
+                    except Exception:
+                        pass
+
             r.raise_for_status()
-            
-            for line in r.iter_lines():
+
+            for line in r.iter_lines(decode_unicode=True):
                 if self.stop_event.is_set():
                     break
                     
@@ -252,11 +412,14 @@ class ChatWorker(QObject):
         self.ui_update.emit()
         self.status.emit("Generating...")
         
-        model = app_settings.get("models.chat", RESPONDER_MODEL)
+        configured_model = app_settings.get("models.chat", RESPONDER_MODEL)
+        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
+        api_base = ollama_api_base(ollama_url)
+        model = _select_chat_model(api_base, configured_model)
+
         ensure_qwen_loaded()  # Use persistence manager
         mark_qwen_used()
         ensure_exclusive_qwen(model)
-        ollama_url = app_settings.get("ollama_url", OLLAMA_URL)
         
         payload = {
             "model": model,
@@ -270,10 +433,22 @@ class ChatWorker(QObject):
         self.full_response = ""
         self.think_start.emit(enable_thinking)
 
-        with http_session.post(f"{ollama_url}/api/chat", json=payload, stream=True) as r:
+        if os.getenv("ADA_DEBUG") == "1":
+            print(f"[Ollama][DEBUG] POST {api_base}/chat model={model!r}")
+
+        with http_session.post(f"{api_base}/chat", json=payload, stream=True) as r:
+            if os.getenv("ADA_DEBUG") == "1":
+                ct = r.headers.get("content-type")
+                print(f"[Ollama][DEBUG] status={r.status_code} content-type={ct}")
+                if r.status_code != 200:
+                    try:
+                        print(f"[Ollama][DEBUG] error_body={r.text[:500]!r}")
+                    except Exception:
+                        pass
+
             r.raise_for_status()
-            
-            for line in r.iter_lines():
+
+            for line in r.iter_lines(decode_unicode=True):
                 if self.stop_event.is_set():
                     break
                     

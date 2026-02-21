@@ -7,7 +7,7 @@ import requests
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QFrame
 from PySide6.QtCore import QTimer, Qt, QObject, Signal, QThread
 from PySide6.QtGui import QFont
-
+from core.ollama_url import ollama_api_base
 from config import OLLAMA_URL
 from core.llm import is_router_loaded
 
@@ -63,7 +63,8 @@ class MonitorWorker(QObject):
 
             # Ollama Models
             try:
-                response = requests.get(f"{OLLAMA_URL}/ps", timeout=2)
+                api_base = ollama_api_base(OLLAMA_URL)
+                response = requests.get(f"{api_base}/ps", timeout=2)
                 if response.status_code == 200:
                     data = response.json()
                     models = data.get("models", [])

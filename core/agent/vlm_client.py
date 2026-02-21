@@ -4,6 +4,7 @@ import requests
 from typing import List, Dict, Any, Generator
 
 from core.settings_store import settings as app_settings
+from core.ollama_url import ollama_api_base
 
 class VLMClient:
     """
@@ -12,8 +13,8 @@ class VLMClient:
     """
     def __init__(self, model_name: str = None, base_url: str = None, model_params: Dict[str, Any] = None):
         # Read from settings store, with fallbacks
-        self.model_name = model_name or app_settings.get("models.web_agent", "qwen3-vl:4b")
-        self.base_url = base_url or app_settings.get("ollama_url", "http://localhost:11434")
+        self.model_name = (model_name or app_settings.get("models.web_agent", "qwen3-vl:4b")).strip()
+        self.base_url = (base_url or app_settings.get("ollama_url", "http://localhost:11434")).strip()
         self.model_params = model_params or app_settings.get("web_agent_params", {})
 
     def construct_system_prompt(self) -> str:
@@ -98,7 +99,7 @@ class VLMClient:
         """
         try:
             response = requests.post(
-                f"{self.base_url}/api/chat",
+                f"{ollama_api_base(self.base_url)}/chat",
                 json={
                     "model": self.model_name,
                     "messages": messages,
@@ -106,8 +107,11 @@ class VLMClient:
                     "think": True,
                     "options": self.model_params
                 },
-                stream=True
+                stream=True,
+                timeout=600
             )
+
+            response.raise_for_status()
             
             full_response = ""
             full_thinking = ""

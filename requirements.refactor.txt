@@ -1,0 +1,5 @@
+# Extra deps for the extension pack (not required to run upstream GUI as-is)
+fastapi>=0.110
+uvicorn[standard]>=0.27
+numpy>=1.24
+ddgs>=4.0.0

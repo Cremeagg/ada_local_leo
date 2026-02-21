@@ -1,0 +1,529 @@
+[1mdiff --git a/.gitignore b/.gitignore[m
+[1mindex 7015fe9..ae335ae 100644[m
+[1m--- a/.gitignore[m
+[1m+++ b/.gitignore[m
+[36m@@ -7,4 +7,8 @@[m [mfunctiongemma-270m-ft/[m
+ merged_model/[m
+ __pycache__/[m
+ chat_history.db[m
+[31m-realtimesst.log[m
+\ No newline at end of file[m
+[32m+[m[32mrealtimesst.log[m
+[32m+[m[32m# Local runtime data[m
+[32m+[m[32m.run/[m
+[32m+[m[32m.venv/[m
+[32m+[m[32mdata/*.db[m
+[1mdiff --git a/core/agent/vlm_client.py b/core/agent/vlm_client.py[m
+[1mindex f36b242..c5abbf4 100644[m
+[1m--- a/core/agent/vlm_client.py[m
+[1m+++ b/core/agent/vlm_client.py[m
+[36m@@ -4,6 +4,7 @@[m [mimport requests[m
+ from typing import List, Dict, Any, Generator[m
+ [m
+ from core.settings_store import settings as app_settings[m
+[32m+[m[32mfrom core.ollama_url import ollama_api_base[m
+ [m
+ class VLMClient:[m
+     """[m
+[36m@@ -12,8 +13,8 @@[m [mclass VLMClient:[m
+     """[m
+     def __init__(self, model_name: str = None, base_url: str = None, model_params: Dict[str, Any] = None):[m
+         # Read from settings store, with fallbacks[m
+[31m-        self.model_name = model_name or app_settings.get("models.web_agent", "qwen3-vl:4b")[m
+[31m-        self.base_url = base_url or app_settings.get("ollama_url", "http://localhost:11434")[m
+[32m+[m[32m        self.model_name = (model_name or app_settings.get("models.web_agent", "qwen3-vl:4b")).strip()[m
+[32m+[m[32m        self.base_url = (base_url or app_settings.get("ollama_url", "http://localhost:11434")).strip()[m
+         self.model_params = model_params or app_settings.get("web_agent_params", {})[m
+ [m
+     def construct_system_prompt(self) -> str:[m
+[36m@@ -98,7 +99,7 @@[m [mclass VLMClient:[m
+         """[m
+         try:[m
+             response = requests.post([m
+[31m-                f"{self.base_url}/api/chat",[m
+[32m+[m[32m                f"{ollama_api_base(self.base_url)}/chat",[m
+                 json={[m
+                     "model": self.model_name,[m
+                     "messages": messages,[m
+[36m@@ -106,8 +107,11 @@[m [mclass VLMClient:[m
+                     "think": True,[m
+                     "options": self.model_params[m
+                 },[m
+[31m-                stream=True[m
+[32m+[m[32m                stream=True,[m
+[32m+[m[32m                timeout=600[m
+             )[m
+[32m+[m
+[32m+[m[32m            response.raise_for_status()[m
+             [m
+             full_response = ""[m
+             full_thinking = ""[m
+[1mdiff --git a/core/engine/chat_engine.py b/core/engine/chat_engine.py[m
+[1mnew file mode 100644[m
+[1mindex 0000000..8209a72[m
+[1m--- /dev/null[m
+[1m+++ b/core/engine/chat_engine.py[m
+[36m@@ -0,0 +1,87 @@[m
+[32m+[m[32mfrom __future__ import annotations[m
+[32m+[m[32mimport json[m
+[32m+[m[32mfrom typing import Any, Dict, Iterable, List, Optional[m
+[32m+[m
+[32m+[m[32mimport requests[m
+[32m+[m
+[32m+[m[32mfrom core.engine.events import Event[m
+[32m+[m[32mfrom core.engine.context_builder import build_context_message, build_messages[m
+[32m+[m[32mfrom core.tools.builtin_tools import build_default_registry[m
+[32m+[m
+[32m+[m[32mdef _ollama_api_base(url: str) -> str:[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Normalise user-supplied Ollama URL to the API base (…/api).[m
+[32m+[m[32m    Accepts values like:[m
+[32m+[m[32m      - http://localhost:11434[m
+[32m+[m[32m      - http://localhost:11434/api[m
+[32m+[m[32m      - http://localhost:11434/api/chat (common mistake)[m
+[32m+[m[32m    """[m
+[32m+[m[32m    u = (url or '').strip().rstrip('/')[m
+[32m+[m[32m    # Strip common endpoint suffixes if the user pasted a full endpoint[m
+[32m+[m[32m    if u.endswith('/api/chat'):[m
+[32m+[m[32m        u = u[:-len('/api/chat')][m
+[32m+[m[32m    elif u.endswith('/api'):[m
+[32m+[m[32m        return u[m
+[32m+[m[32m    elif u.endswith('/chat'):[m
+[32m+[m[32m        u = u[:-len('/chat')][m
+[32m+[m[32m    return u + '/api'[m
+[32m+[m
+[32m+[m[32mclass ChatEngine:[m
+[32m+[m[32m    """Headless chat pipeline: route -> tool -> build context -> stream responder."""[m
+[32m+[m
+[32m+[m[32m    def __init__(self, router=None, tool_registry=None, ollama_url: str = "http://localhost:11434/api"):[m
+[32m+[m[32m        self.http = requests.Session()[m
+[32m+[m[32m        self.router = router  # RouterBase-like[m
+[32m+[m[32m        self.tools = tool_registry or build_default_registry()[m
+[32m+[m[32m        self.ollama_api = _ollama_api_base(ollama_url)[m
+[32m+[m
+[32m+[m[32m    def stream(self,[m
+[32m+[m[32m               user_text: str,[m
+[32m+[m[32m               history: List[Dict[str, str]],[m
+[32m+[m[32m               model: str,[m
+[32m+[m[32m               system_prompt: str,[m
+[32m+[m[32m               enable_thinking: bool = False) -> Iterable[Event]:[m
+[32m+[m[32m        tool_name = "nonthinking"[m
+[32m+[m[32m        params: Dict[str, Any] = {"prompt": user_text}[m
+[32m+[m
+[32m+[m[32m        if self.router is not None:[m
+[32m+[m[32m            yield Event("status", {"message": "Routing..."})[m
+[32m+[m[32m            tool_name, params = self.router.route(user_text)[m
+[32m+[m[32m            yield Event("tool_call", {"name": tool_name, "params": params})[m
+[32m+[m
+[32m+[m[32m        context: Optional[str] = None[m
+[32m+[m[32m        if tool_name in self.tools._tools and tool_name not in ("thinking","nonthinking"):[m
+[32m+[m[32m            yield Event("status", {"message": f"Executing {tool_name}..."})[m
+[32m+[m[32m            tool_result = self.tools.execute(tool_name, params)[m
+[32m+[m[32m            yield Event("tool_result", {"name": tool_name, "result": tool_result})[m
+[32m+[m[32m            context = build_context_message(tool_name, tool_result, user_text)[m
+[32m+[m
+[32m+[m[32m        messages = build_messages(system_prompt, history, user_text, context=context)[m
+[32m+[m
+[32m+[m[32m        payload = {[m
+[32m+[m[32m            "model": model,[m
+[32m+[m[32m            "messages": messages,[m
+[32m+[m[32m            "stream": True,[m
+[32m+[m[32m            "think": enable_thinking,[m
+[32m+[m[32m            "keep_alive": "5m",[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        yield Event("status", {"message": f"Generating response... (Ollama: {self.ollama_api}/chat)"})[m
+[32m+[m[32m        with self.http.post(f"{self.ollama_api}/chat", json=payload, stream=True, timeout=600) as r:[m
+[32m+[m[32m            r.raise_for_status()[m
+[32m+[m[32m            for line in r.iter_lines():[m
+[32m+[m[32m                if not line:[m
+[32m+[m[32m                    continue[m
+[32m+[m[32m                try:[m
+[32m+[m[32m                    chunk = json.loads(line.decode("utf-8"))[m
+[32m+[m[32m                except Exception:[m
+[32m+[m[32m                    continue[m
+[32m+[m[32m                msg = chunk.get("message", {})[m
+[32m+[m[32m                thinking = msg.get("thinking")[m
+[32m+[m[32m                if thinking:[m
+[32m+[m[32m                    yield Event("thinking", {"text": thinking})[m
+[32m+[m[32m                content = msg.get("content")[m
+[32m+[m[32m                if content:[m
+[32m+[m[32m                    yield Event("content", {"text": content})[m
+[32m+[m
+[32m+[m[32m        yield Event("done", {})[m
+\ No newline at end of file[m
+[1mdiff --git a/core/memory/embedder.py b/core/memory/embedder.py[m
+[1mnew file mode 100644[m
+[1mindex 0000000..7c0ef9c[m
+[1m--- /dev/null[m
+[1m+++ b/core/memory/embedder.py[m
+[36m@@ -0,0 +1,33 @@[m
+[32m+[m[32mfrom __future__ import annotations[m
+[32m+[m
+[32m+[m[32mfrom typing import List[m
+[32m+[m
+[32m+[m[32mimport requests[m
+[32m+[m
+[32m+[m[32mfrom core.ollama_url import ollama_api_base[m
+[32m+[m
+[32m+[m
+[32m+[m[32mclass OllamaEmbedder:[m
+[32m+[m[32m    """Lightweight embedding client for Ollama's /api/embed endpoint."""[m
+[32m+[m
+[32m+[m[32m    def __init__([m
+[32m+[m[32m        self,[m
+[32m+[m[32m        ollama_url: str = "http://localhost:11434",[m
+[32m+[m[32m        model: str = "embeddinggemma:latest",[m
+[32m+[m[32m    ) -> None:[m
+[32m+[m[32m        self.api_base = ollama_api_base(ollama_url)[m
+[32m+[m[32m        self.model = (model or "embeddinggemma:latest").strip()[m
+[32m+[m[32m        self.http = requests.Session()[m
+[32m+[m
+[32m+[m[32m    def embed(self, text: str) -> List[float]:[m
+[32m+[m[32m        payload = {"model": self.model, "input": text}[m
+[32m+[m[32m        r = self.http.post(f"{self.api_base}/embed", json=payload, timeout=120)[m
+[32m+[m[32m        r.raise_for_status()[m
+[32m+[m[32m        data = r.json()[m
+[32m+[m
+[32m+[m[32m        if "embedding" in data:[m
+[32m+[m[32m            return data["embedding"][m
+[32m+[m[32m        if "embeddings" in data and data["embeddings"]:[m
+[32m+[m[32m            return data["embeddings"][0][m
+[32m+[m
+[32m+[m[32m        raise ValueError("No embedding returned from Ollama")[m
+[1mdiff --git a/core/model_manager.py b/core/model_manager.py[m
+[1mindex 6aad066..e05b26b 100644[m
+[1m--- a/core/model_manager.py[m
+[1m+++ b/core/model_manager.py[m
+[36m@@ -1,90 +1,174 @@[m
+ """[m
+ Model Manager - Utilities for loading/unloading Ollama models.[m
+[32m+[m
+[32m+[m[32mKey behaviours:[m
+[32m+[m[32m- Never unload the responder model (RESPONDER_MODEL).[m
+[32m+[m[32m- Allow disabling auto-unload via env var: ADA_DISABLE_AUTO_UNLOAD=1[m
+[32m+[m[32m- Normalise Ollama base URL so both "http://localhost:11434" and[m
+[32m+[m[32m  "http://localhost:11434/api" (and even ".../api/chat") work safely.[m
+ """[m
+ [m
+[31m-import requests[m
+[32m+[m[32mfrom __future__ import annotations[m
+[32m+[m
+[32m+[m[32mimport os[m
+ import threading[m
+[31m-from config import OLLAMA_URL, GRAY, RESET[m
+[32m+[m[32mfrom typing import List[m
+[32m+[m
+[32m+[m[32mimport requests[m
+[32m+[m
+[32m+[m[32mfrom config import OLLAMA_URL, GRAY, RESET, RESPONDER_MODEL[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef _ollama_api_base(url: str) -> str:[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Return an Ollama API base URL ending with '/api'.[m
+ [m
+[32m+[m[32m    Accepts:[m
+[32m+[m[32m      - http://localhost:11434[m
+[32m+[m[32m      - http://localhost:11434/api[m
+[32m+[m[32m      - http://localhost:11434/api/chat[m
+[32m+[m[32m    """[m
+[32m+[m[32m    u = (url or "").strip().rstrip("/")[m
+[32m+[m[32m    if not u:[m
+[32m+[m[32m        return "http://localhost:11434/api"[m
+[32m+[m
+[32m+[m[32m    # If someone pasted a full endpoint, strip it back to /api.[m
+[32m+[m[32m    for suffix in ("/chat", "/generate", "/ps", "/tags", "/embeddings"):[m
+[32m+[m[32m        if u.endswith("/api" + suffix):[m
+[32m+[m[32m            u = u[: -len(suffix)][m
+[32m+[m[32m            break[m
+[32m+[m
+[32m+[m[32m    return u if u.endswith("/api") else u + "/api"[m
+[32m+[m
+[32m+[m
+[32m+[m[32mdef _auto_unload_disabled() -> bool:[m
+[32m+[m[32m    return os.getenv("ADA_DISABLE_AUTO_UNLOAD", "0") == "1"[m
+ [m
+[31m-def sync_unload_model(model_name: str):[m
+[32m+[m
+[32m+[m[32mdef sync_unload_model(model_name: str) -> bool:[m
+     """[m
+[31m-    Synchronously unload a model from Ollama.[m
+[32m+[m[32m    Synchronously unload a model from Ollama by sending keep_alive=0.[m
+[32m+[m[32m    Returns True if an unload request succeeded, else False.[m
+     """[m
+[32m+[m[32m    if _auto_unload_disabled():[m
+[32m+[m[32m        print(f"{GRAY}[ModelManager] Auto-unload disabled (ADA_DISABLE_AUTO_UNLOAD=1){RESET}")[m
+[32m+[m[32m        return False[m
+[32m+[m
+[32m+[m[32m    if model_name == RESPONDER_MODEL:[m
+[32m+[m[32m        print(f"{GRAY}[ModelManager] Skipping unload of responder model: {model_name}{RESET}")[m
+[32m+[m[32m        return False[m
+[32m+[m
+[32m+[m[32m    api_base = _ollama_api_base(OLLAMA_URL)[m
+[32m+[m
+     try:[m
+[31m-        # Send a request with keep_alive=0 to unload[m
+         response = requests.post([m
+[31m-            f"{OLLAMA_URL}/generate",[m
+[32m+[m[32m            f"{api_base}/generate",[m
+             json={[m
+                 "model": model_name,[m
+                 "prompt": "",[m
+[31m-                "keep_alive": 0  # Immediately unload[m
+[32m+[m[32m                "keep_alive": 0,  # immediately unload[m
+             },[m
+[31m-            timeout=5[m
+[32m+[m[32m            timeout=10,[m
+         )[m
+         if response.status_code == 200:[m
+             print(f"{GRAY}[ModelManager] Unloaded model: {model_name}{RESET}")[m
+[31m-        else:[m
+[31m-            print(f"{GRAY}[ModelManager] Failed to unload {model_name}: {response.status_code}{RESET}")[m
+[32m+[m[32m            return True[m
+[32m+[m
+[32m+[m[32m        # Include response text (truncated) – useful when debugging.[m
+[32m+[m[32m        text = (response.text or "")[:200][m
+[32m+[m[32m        print(f"{GRAY}[ModelManager] Failed to unload {model_name}: {response.status_code} {text}{RESET}")[m
+[32m+[m[32m        return False[m
+[32m+[m
+     except Exception as e:[m
+         print(f"{GRAY}[ModelManager] Error unloading {model_name}: {e}{RESET}")[m
+[32m+[m[32m        return False[m
+ [m
+ [m
+[31m-def unload_model(model_name: str):[m
+[32m+[m[32mdef unload_model(model_name: str) -> None:[m
+     """[m
+     Unload a model from Ollama to free up VRAM.[m
+[31m-    Uses keep_alive=0 to immediately unload.[m
+[32m+[m
+[32m+[m[32m    - Respects ADA_DISABLE_AUTO_UNLOAD=1 (no-op)[m
+[32m+[m[32m    - Never unloads RESPONDER_MODEL[m
+[32m+[m[32m    - Uses keep_alive=0 via /api/generate[m
+[32m+[m[32m    - Runs in a background thread to avoid blocking the UI[m
+     """[m
+[31m-    # Run in background to not block UI[m
+[32m+[m[32m    if _auto_unload_disabled():[m
+[32m+[m[32m        print(f"{GRAY}[ModelManager] Auto-unload disabled (ADA_DISABLE_AUTO_UNLOAD=1){RESET}")[m
+[32m+[m[32m        return[m
+[32m+[m
+[32m+[m[32m    if model_name == RESPONDER_MODEL:[m
+[32m+[m[32m        print(f"{GRAY}[ModelManager] Skipping unload of responder model: {model_name}{RESET}")[m
+[32m+[m[32m        return[m
+[32m+[m
+     threading.Thread(target=sync_unload_model, args=(model_name,), daemon=True).start()[m
+ [m
+ [m
+[31m-def unload_all_models(sync: bool = False):[m
+[31m-    """Unload all running models in Ollama."""[m
+[32m+[m[32mdef unload_all_models(sync: bool = False) -> None:[m
+[32m+[m[32m    """Unload all currently running models in Ollama (except RESPONDER_MODEL)."""[m
+[32m+[m[32m    if _auto_unload_disabled():[m
+[32m+[m[32m        print(f"{GRAY}[ModelManager] Auto-unload disabled (ADA_DISABLE_AUTO_UNLOAD=1){RESET}")[m
+[32m+[m[32m        return[m
+[32m+[m
+[32m+[m[32m    api_base = _ollama_api_base(OLLAMA_URL)[m
+[32m+[m
+     try:[m
+[31m-        response = requests.get(f"{OLLAMA_URL}/ps", timeout=2)[m
+[31m-        if response.status_code == 200:[m
+[31m-            data = response.json()[m
+[31m-            models = data.get("models", [])[m
+[31m-            for model in models:[m
+[31m-                model_name = model.get("name", "")[m
+[31m-                if model_name:[m
+[31m-                    if sync:[m
+[31m-                        sync_unload_model(model_name)[m
+[31m-                    else:[m
+[31m-                        unload_model(model_name)[m
+[32m+[m[32m        response = requests.get(f"{api_base}/ps", timeout=5)[m
+[32m+[m[32m        if response.status_code != 200:[m
+[32m+[m[32m            return[m
+[32m+[m
+[32m+[m[32m        data = response.json()[m
+[32m+[m[32m        models = data.get("models", []) or [][m
+[32m+[m[32m        for model in models:[m
+[32m+[m[32m            model_name = (model.get("name") or "").strip()[m
+[32m+[m[32m            if not model_name or model_name == RESPONDER_MODEL:[m
+[32m+[m[32m                continue[m
+[32m+[m[32m            if sync:[m
+[32m+[m[32m                sync_unload_model(model_name)[m
+[32m+[m[32m            else:[m
+[32m+[m[32m                unload_model(model_name)[m
+[32m+[m
+     except Exception as e:[m
+         print(f"{GRAY}[ModelManager] Error getting running models: {e}{RESET}")[m
+ [m
+ [m
+[31m-def get_running_models() -> list:[m
+[32m+[m[32mdef get_running_models() -> List[str]:[m
+     """Get list of currently running model names."""[m
+[32m+[m[32m    api_base = _ollama_api_base(OLLAMA_URL)[m
+[32m+[m
+     try:[m
+[31m-        response = requests.get(f"{OLLAMA_URL}/ps", timeout=2)[m
+[32m+[m[32m        response = requests.get(f"{api_base}/ps", timeout=5)[m
+         if response.status_code == 200:[m
+             data = response.json()[m
+[31m-            return [m.get("name", "") for m in data.get("models", [])][m
+[31m-    except:[m
+[32m+[m[32m            return [(m.get("name") or "").strip() for m in data.get("models", []) or [] if (m.get("name") or "").strip()][m
+[32m+[m[32m    except Exception:[m
+         pass[m
+[32m+[m
+     return [][m
+ [m
+ [m
+[31m-def ensure_exclusive_qwen(target_model: str):[m
+[32m+[m[32mdef ensure_exclusive_qwen(target_model: str) -> None:[m
+     """[m
+[31m-    Ensure that no other Qwen models are running except for the target.[m
+[31m-    Helpful for VRAM constrained systems.[m
+[32m+[m[32m    Ensure that no other Qwen models are running except for the target model.[m
+[32m+[m
+[32m+[m[32m    Helpful for VRAM constrained systems, but will still never unload RESPONDER_MODEL.[m
+     """[m
+[32m+[m[32m    if _auto_unload_disabled():[m
+[32m+[m[32m        print(f"{GRAY}[ModelManager] Auto-unload disabled (ADA_DISABLE_AUTO_UNLOAD=1){RESET}")[m
+[32m+[m[32m        return[m
+[32m+[m
+     try:[m
+         running = get_running_models()[m
+[31m-        # Find all qwen models that aren't the target[m
+[31m-        # Note: Ollama model names might have tags, so we check for 'qwen' in name[m
+         to_unload = [[m
+[31m-            m for m in running [m
+[31m-            if "qwen" in m.lower() and m != target_model and not target_model.startswith(m)[m
+[32m+[m[32m            m[m
+[32m+[m[32m            for m in running[m
+[32m+[m[32m            if "qwen" in m.lower()[m
+[32m+[m[32m            and m != target_model[m
+[32m+[m[32m            and m != RESPONDER_MODEL[m
+         ][m
+[31m-        [m
+[32m+[m
+         for m in to_unload:[m
+             unload_model(m)[m
+[31m-            [m
+[32m+[m
+     except Exception as e:[m
+         print(f"{GRAY}[ModelManager] Error in exclusion logic: {e}{RESET}")[m
+[1mdiff --git a/core/ollama_url.py b/core/ollama_url.py[m
+[1mnew file mode 100644[m
+[1mindex 0000000..73df9eb[m
+[1m--- /dev/null[m
+[1m+++ b/core/ollama_url.py[m
+[36m@@ -0,0 +1,23 @@[m
+[32m+[m[32mfrom __future__ import annotations[m
+[32m+[m
+[32m+[m[32mdef ollama_api_base(url: str | None) -> str:[m
+[32m+[m[32m    """[m
+[32m+[m[32m    Normalize any of these into an Ollama API base (…/api):[m
+[32m+[m[32m      - http://localhost:11434[m
+[32m+[m[32m      - http://localhost:11434/api[m
+[32m+[m[32m      - http://localhost:11434/api/chat   (common paste)[m
+[32m+[m[32m    """[m
+[32m+[m[32m    u = (url or "http://localhost:11434").strip().rstrip("/")[m
+[32m+[m
+[32m+[m[32m    # If someone pastes the full endpoint, strip it back to base[m
+[32m+[m[32m    if u.endswith("/api/chat"):[m
+[32m+[m[32m        u = u[:-len("/api/chat")][m
+[32m+[m
+[32m+[m[32m    # If they pasted /api/<something>, strip back to /api[m
+[32m+[m[32m    if "/api/" in u:[m
+[32m+[m[32m        u = u.split("/api/")[0] + "/api"[m
+[32m+[m
+[32m+[m[32m    if u.endswith("/api"):[m
+[32m+[m[32m        return u[m
+[32m+[m
+[32m+[m[32m    return u + "/api"[m
+[1mdiff --git a/gui/components/system_monitor.py b/gui/components/system_monitor.py[m
+[1mindex 229a186..e0b6271 100644[m
+[1m--- a/gui/components/system_monitor.py[m
+[1m+++ b/gui/components/system_monitor.py[m
+[36m@@ -7,7 +7,7 @@[m [mimport requests[m
+ from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QFrame[m
+ from PySide6.QtCore import QTimer, Qt, QObject, Signal, QThread[m
+ from PySide6.QtGui import QFont[m
+[31m-[m
+[32m+[m[32mfrom core.ollama_url import ollama_api_base[m
+ from config import OLLAMA_URL[m
+ from core.llm import is_router_loaded[m
+ [m
+[36m@@ -63,7 +63,8 @@[m [mclass MonitorWorker(QObject):[m
+ [m
+             # Ollama Models[m
+             try:[m
+[31m-                response = requests.get(f"{OLLAMA_URL}/ps", timeout=2)[m
+[32m+[m[32m                api_base = ollama_api_base(OLLAMA_URL)[m
+[32m+[m[32m                response = requests.get(f"{api_base}/ps", timeout=2)[m
+                 if response.status_code == 200:[m
+                     data = response.json()[m
+                     models = data.get("models", [])[m
+[1mdiff --git a/gui/handlers.py b/gui/handlers.py[m
+[1mindex 47d29f7..48cad60 100644[m
+[1m--- a/gui/handlers.py[m
+[1m+++ b/gui/handlers.py[m
+[36m@@ -1,6 +1,7 @@[m
+ from PySide6.QtCore import QObject, Signal, QThread, QTimer[m
+ import json[m
+ import re[m
+[32m+[m[32mimport os[m
+ [m
+ from config import RESPONDER_MODEL, OLLAMA_URL, MAX_HISTORY[m
+ from core.llm import route_query, should_bypass_router, http_session[m
+[36m@@ -11,6 +12,18 @@[m [mfrom core.model_persistence import ensure_qwen_loaded, mark_qwen_used[m
+ from core.settings_store import settings as app_settings[m
+ from core.function_executor import executor as function_executor[m
+ [m
+[32m+[m[32mdef _ollama_api_base(url: str) -> str:[m
+[32m+[m[32m    """Normalise Ollama URL to API base (…/api). Accepts …/api or …/api/chat."""[m
+[32m+[m[32m    u = (url or "").strip().rstrip("/")[m
+[32m+[m[32m    # If the user pasted a full endpoint, strip it back to the host/base[m
+[32m+[m[32m    if u.endswith("/api/chat"):[m
+[32m+[m[32m        u = u[:-len("/api/chat")][m
+[32m+[m[32m    elif u.endswith("/chat"):[m
+[32m+[m[32m        u = u[:-len("/chat")][m
+[32m+[m[32m    if u.endswith("/api"):[m
+[32m+[m[32m        return u[m
+[32m+[m[32m    return u + "/api"[m
+[32m+[m
+ # Functions that are actions (not passthrough)[m
+ ACTION_FUNCTIONS = {"control_light", "set_timer", "set_alarm", "create_calendar_event", "add_task", "web_search"}[m
+ [m
+[36m@@ -199,8 +212,11 @@[m [mclass ChatWorker(QObject):[m
+         sentence_buffer = SentenceBuffer()[m
+         self.full_response = ""[m
+         self.think_start.emit(enable_thinking)[m
+[31m-        [m
+[31m-        with http_session.post(f"{ollama_url}/api/chat", json=payload, stream=True) as r:[m
+[32m+[m[32m        api_base = _ollama_api_base(ollama_url)[m
+[32m+[m[32m        url = f"{api_base}/chat"[m
+[32m+[m[32m        if os.getenv("ADA_DEBUG") == "1":[m
+[32m+[m[32m            print(f"[Ollama][DEBUG] POST {url}")[m
+[32m+[m[32m        with http_session.post(url, json=payload, stream=True, timeout=600) as r:[m
+             r.raise_for_status()[m
+             [m
+             for line in r.iter_lines():[m
+[36m@@ -269,8 +285,11 @@[m [mclass ChatWorker(QObject):[m
+         sentence_buffer = SentenceBuffer()[m
+         self.full_response = ""[m
+         self.think_start.emit(enable_thinking)[m
+[31m-[m
+[31m-        with http_session.post(f"{ollama_url}/api/chat", json=payload, stream=True) as r:[m
+[32m+[m[32m        api_base = _ollama_api_base(ollama_url)[m
+[32m+[m[32m        url = f"{api_base}/chat"[m
+[32m+[m[32m        if os.getenv("ADA_DEBUG") == "1":[m
+[32m+[m[32m            print(f"[Ollama][DEBUG] POST {url}")[m
+[32m+[m[32m        with http_session.post(url, json=payload, stream=True, timeout=600) as r:[m
+             r.raise_for_status()[m
+             [m
+             for line in r.iter_lines():[m
+[36m@@ -615,4 +634,4 @@[m [mclass ChatHandlers(QObject):[m
+         """Toggle TTS on/off."""[m
+         self.is_tts_enabled = enabled[m
+         tts.toggle(enabled)[m
+[31m-        self.main_window.set_status("TTS Active" if enabled else "TTS Muted")[m
+[32m+[m[32m        self.main_window.set_status("TTS Active" if enabled else "TTS Muted")[m
+\ No newline at end of file[m

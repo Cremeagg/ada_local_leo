@@ -53,7 +53,7 @@ python-kasa>=0.10.0            # TP-Link Kasa smart device control
 # Web & API Integrations
 # -----------------------------------------------------
 requests>=2.32.0               # HTTP requests for API calls
-duckduckgo-search>=8.0.0       # DuckDuckGo search API (provides DDGS class)
+ddgs>=4.0.0
 httpx>=0.28.0                  # Async HTTP client
 
 # -----------------------------------------------------
@@ -71,5 +71,5 @@ huggingface-hub>=0.36.0        # Download models from Hugging Face
 # -----------------------------------------------------
 # Development (Optional)
 # -----------------------------------------------------
-# pytest>=7.0.0                 # Testing framework
+pytest>=7.0.0                 # Testing framework
 # black>=23.0.0                 # Code formatting
